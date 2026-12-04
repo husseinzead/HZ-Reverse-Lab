@@ -5,8 +5,8 @@ from core.pmic import analyze_rails
 from core.electronics import ntc_resistance, ntc_temperature, divider, load_model, charging_path, parallel_resistance
 st.set_page_config(page_title="HZ Reverse Lab",layout="wide")
 st.title("HZ Reverse Engineering Lab")
-st.caption("V0.4 | مختبر هندسي تجريبي")
-mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب"])
+st.caption("V0.5 | مختبر هندسي تجريبي")
+mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب","الشبكة والشاشة"])
 if mode=="BAT_ID":
     st.caption("نموذج مقسم جهد مثالي؛ لا يمثل جميع دوائر PMIC")
     v=st.number_input("جهد التغذية V",min_value=0.001,value=1.8)
@@ -87,7 +87,7 @@ elif mode=="مقاومات التوازي":
         st.metric("المقاومة المكافئة Ω",f"{parallel_resistance([float(x) for x in raw.split(',')]):.4f}")
     except (ValueError,ZeroDivisionError):
         st.error("أدخل مقاومات موجبة")
-else:
+elif mode=="سجل التجارب":
     import csv,io
     st.header("سجل التجارب")
     st.caption("البيانات مؤقتة خلال الجلسة؛ نزّل CSV لحفظها محلياً.")
@@ -110,3 +110,17 @@ else:
     writer.writeheader()
     writer.writerows(st.session_state.experiments)
     st.download_button("تنزيل سجل CSV",buf.getvalue().encode("utf-8-sig"),"experiments.csv","text/csv")
+
+else:
+    from core.faults import CASES,next_checks
+    st.header("مختبر تشخيص الشبكة والشاشة")
+    st.caption("فرضيات فحص وليست تشخيصاً قطعياً. استخدم مخطط الجهاز ومقارنات بورد سليم.")
+    case=st.selectbox("العطل",list(CASES))
+    observations={}
+    for key,question,hint in CASES[case]:
+        observations[key]=st.radio(question,["unknown","yes","no"],format_func=lambda x:{"unknown":"لم يفحص","yes":"نعم","no":"لا"}[x],key=case+key,horizontal=True)
+    for row in next_checks(case,observations):
+        st.markdown("**"+row["question"]+"**")
+        st.info(row["check"])
+    if not next_checks(case,observations):
+        st.info("اكتملت الفحوص المدرجة؛ لا يعني ذلك سلامة الجهاز. تابع الفحص حسب المخطط.")
