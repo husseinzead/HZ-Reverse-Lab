@@ -2,10 +2,11 @@ import streamlit as st
 from core.diagnostics import analyze_id
 from core.sequence import analyze_sequence
 from core.pmic import analyze_rails
+from core.electronics import ntc_resistance, ntc_temperature, divider, load_model, charging_path, parallel_resistance
 st.set_page_config(page_title="HZ Reverse Lab",layout="wide")
 st.title("HZ Reverse Engineering Lab")
-st.caption("V0.3 | مختبر هندسي تجريبي")
-mode=st.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC"],horizontal=True)
+st.caption("V0.4 | مختبر هندسي تجريبي")
+mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب"])
 if mode=="BAT_ID":
     st.caption("نموذج مقسم جهد مثالي؛ لا يمثل جميع دوائر PMIC")
     v=st.number_input("جهد التغذية V",min_value=0.001,value=1.8)
@@ -26,7 +27,7 @@ elif mode=="تغذيات الإقلاع":
         else:
             st.dataframe(analyze_sequence([(x["rail"],x["low"],x["high"]) for x in rows],{x["rail"]:x["measured"] for x in rows}))
 
-else:
+elif mode=="PMIC":
     st.header("مختبر PMIC")
     st.warning("نموذج افتراضي للتدريب فقط. عدل الحدود والعلاقات حسب مخطط الجهاز؛ لا يمثل تسلسل شريحة محددة.")
     rows=st.data_editor([
@@ -41,3 +42,71 @@ else:
         else:
             ref={x["rail"]:{"low":x["low"],"high":x["high"],"requires":[d.strip() for d in (x["requires"] or "").split(",") if d.strip()]} for x in rows}
             st.dataframe(analyze_rails(ref,{x["rail"]:x["measured"] for x in rows}))
+
+elif mode=="NTC":
+    st.header("مختبر حرارة البطارية")
+    st.caption("نموذج Beta لثرمستور NTC مع مقاومة رفع؛ القيم الافتراضية ليست مواصفات هاتف.")
+    r25=st.number_input("R25 Ω",min_value=1.0,value=10000.0)
+    beta=st.number_input("Beta K",min_value=1.0,value=3950.0)
+    pull=st.number_input("Pull-up Ω",min_value=1.0,value=10000.0)
+    v=st.number_input("Vref V",min_value=0.001,value=1.8)
+    temp=st.slider("درجة الحرارة °C",-20,100,25)
+    resistance=ntc_resistance(temp,r25,beta)
+    st.metric("NTC Ω",f"{resistance:.1f}")
+    st.metric("TH voltage",f"{divider(v,pull,resistance):.4f} V")
+    st.line_chart({"TH voltage":[divider(v,pull,ntc_resistance(t,r25,beta)) for t in range(-20,101)]},x_label="درجة الحرارة +20 (°C)")
+    measured=st.number_input("المقاومة المقاسة Ω",min_value=1.0,value=10000.0)
+    try:
+        st.metric("الحرارة المستنتجة",f"{ntc_temperature(measured,r25,beta):.2f} °C")
+    except ValueError as e:
+        st.error(str(e))
+elif mode=="مسار الشحن":
+    st.header("تحليل هبوط الجهد في مسار الشحن")
+    st.caption("قِس طرفي المسار في نفس اللحظة وتحت الحمل نفسه؛ لا تستخدم النموذج عبر محول DC-DC.")
+    vin=st.number_input("جهد بداية المسار V",min_value=0.0,value=5.0)
+    vout=st.number_input("جهد نهاية المسار V",min_value=0.0,value=4.8)
+    current=st.number_input("تيار المسار A",min_value=0.001,value=1.0)
+    if vout>vin:
+        st.warning("تحقق من اتجاه التيار ونقاط القياس")
+    else:
+        resistance,power=charging_path(vin,vout,current)
+        st.metric("المقاومة المكافئة Ω",f"{resistance:.4f}")
+        st.metric("الفقد W",f"{power:.4f}")
+elif mode=="حقن الجهد":
+    st.header("محاكاة حمل مقاومي")
+    st.warning("محاكاة حسابية فقط وليست توصية بحقن الجهد. تحقق من الحد الأقصى للمسار واعزل مصادر التغذية قبل أي تجربة.")
+    v=st.number_input("جهد افتراضي V",min_value=0.0,value=0.5)
+    r=st.number_input("مقاومة الحمل Ω",min_value=0.001,value=10.0)
+    i,p=load_model(v,r)
+    st.metric("التيار A",f"{i:.4f}")
+    st.metric("القدرة W",f"{p:.4f}")
+elif mode=="مقاومات التوازي":
+    st.header("حساب المقاومة المكافئة")
+    raw=st.text_input("المقاومات بالأوم مفصولة بفاصلة","100,100")
+    try:
+        st.metric("المقاومة المكافئة Ω",f"{parallel_resistance([float(x) for x in raw.split(',')]):.4f}")
+    except (ValueError,ZeroDivisionError):
+        st.error("أدخل مقاومات موجبة")
+else:
+    import csv,io
+    st.header("سجل التجارب")
+    st.caption("البيانات مؤقتة خلال الجلسة؛ نزّل CSV لحفظها محلياً.")
+    if "experiments" not in st.session_state:
+        st.session_state.experiments=[]
+    with st.form("experiment"):
+        device=st.text_input("الجهاز")
+        rail=st.text_input("المسار")
+        phase=st.selectbox("حالة القياس",["بدون تغذية","قبل التشغيل","أثناء الإقلاع","بعد التشغيل"])
+        reading=st.text_input("القراءة والوحدة")
+        notes=st.text_area("الملاحظات")
+        if st.form_submit_button("إضافة"):
+            if device.strip() and rail.strip() and reading.strip():
+                st.session_state.experiments.append(dict(device=device,rail=rail,phase=phase,reading=reading,notes=notes))
+            else:
+                st.error("أدخل الجهاز والمسار والقراءة")
+    st.dataframe(st.session_state.experiments)
+    buf=io.StringIO()
+    writer=csv.DictWriter(buf,fieldnames=["device","rail","phase","reading","notes"])
+    writer.writeheader()
+    writer.writerows(st.session_state.experiments)
+    st.download_button("تنزيل سجل CSV",buf.getvalue().encode("utf-8-sig"),"experiments.csv","text/csv")
