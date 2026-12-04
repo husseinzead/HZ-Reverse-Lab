@@ -5,8 +5,8 @@ from core.pmic import analyze_rails
 from core.electronics import ntc_resistance, ntc_temperature, divider, load_model, charging_path, parallel_resistance
 st.set_page_config(page_title="HZ Reverse Lab",layout="wide")
 st.title("HZ Reverse Engineering Lab")
-st.caption("V0.5 | مختبر هندسي تجريبي")
-mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب","الشبكة والشاشة"])
+st.caption("V0.6 | مختبر هندسي تجريبي")
+mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب","الشبكة والشاشة","البروتوكولات","الهندسة العكسية"])
 if mode=="BAT_ID":
     st.caption("نموذج مقسم جهد مثالي؛ لا يمثل جميع دوائر PMIC")
     v=st.number_input("جهد التغذية V",min_value=0.001,value=1.8)
@@ -111,7 +111,7 @@ elif mode=="سجل التجارب":
     writer.writerows(st.session_state.experiments)
     st.download_button("تنزيل سجل CSV",buf.getvalue().encode("utf-8-sig"),"experiments.csv","text/csv")
 
-else:
+elif mode=="الشبكة والشاشة":
     from core.faults import CASES,next_checks
     st.header("مختبر تشخيص الشبكة والشاشة")
     st.caption("فرضيات فحص وليست تشخيصاً قطعياً. استخدم مخطط الجهاز ومقارنات بورد سليم.")
@@ -124,3 +124,37 @@ else:
         st.info(row["check"])
     if not next_checks(case,observations):
         st.info("اكتملت الفحوص المدرجة؛ لا يعني ذلك سلامة الجهاز. تابع الفحص حسب المخطط.")
+
+elif mode=="البروتوكولات":
+    from core.reverse import uart_timing,i2c_address
+    st.header("مختبر البروتوكولات")
+    protocol=st.radio("Protocol",["UART","I2C"])
+    if protocol=="UART":
+        baud=st.number_input("Baud",min_value=1,value=921600)
+        bits=st.selectbox("Data bits",[5,6,7,8,9],index=3)
+        parity=st.checkbox("Parity")
+        stop=st.selectbox("Stop bits",[1,1.5,2])
+        bit,frame,rate=uart_timing(baud,bits,parity,stop)
+        st.metric("Bit duration µs",f"{bit:.4f}")
+        st.metric("Frame duration µs",f"{frame:.4f}")
+        st.metric("Frames/s",f"{rate:.1f}")
+    else:
+        addr=st.number_input("7-bit address (decimal)",min_value=0,max_value=127,value=80)
+        st.write("Write:",hex(i2c_address(addr)))
+        st.write("Read:",hex(i2c_address(addr,True)))
+        st.caption("بعض العناوين محجوزة؛ الحساب لا يثبت وجود جهاز على الناقل.")
+    st.warning("هذه أدوات حسابية وليست ملتقط إشارات أو محلل بروتوكول فعلي.")
+else:
+    from core.reverse import fit_divider
+    st.header("مختبر الهندسة العكسية")
+    st.caption("استنتاج مقاومة رفع مجهولة بافتراض نموذج مقسم جهد. استخدم قياسات مستقلة وآمنة؛ البيانات الافتراضية محاكاة.")
+    rows=st.data_editor([{"Vref":1.8,"R_ohm":10000,"Vout":0.163636},{"Vref":1.8,"R_ohm":22000,"Vout":0.32459},{"Vref":1.8,"R_ohm":47000,"Vout":0.57551}],num_rows="dynamic")
+    if st.button("استنتاج النموذج"):
+        try:
+            rp,rmse,errors=fit_divider([(float(x["Vref"]),float(x["R_ohm"]),float(x["Vout"])) for x in rows])
+            st.metric("Pull-up inferred Ω",f"{rp:.2f}")
+            st.metric("RMSE V",f"{rmse:.6f}")
+            st.line_chart(errors)
+            st.info("اختبر النموذج بقياسات جديدة لم تستخدم في الاستنتاج. التطابق لا يثبت التصميم الداخلي.")
+        except (ValueError,TypeError,KeyError) as e:
+            st.error(str(e))
