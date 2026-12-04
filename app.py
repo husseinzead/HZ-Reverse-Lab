@@ -5,8 +5,8 @@ from core.pmic import analyze_rails
 from core.electronics import ntc_resistance, ntc_temperature, divider, load_model, charging_path, parallel_resistance
 st.set_page_config(page_title="HZ Reverse Lab",layout="wide")
 st.title("HZ Reverse Engineering Lab")
-st.caption("V0.6 | مختبر هندسي تجريبي")
-mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب","الشبكة والشاشة","البروتوكولات","الهندسة العكسية"])
+st.caption("V1.0 | مختبر هندسي تجريبي")
+mode=st.sidebar.radio("المختبر",["BAT_ID","تغذيات الإقلاع","PMIC","NTC","مسار الشحن","حقن الجهد","مقاومات التوازي","سجل التجارب","الشبكة والشاشة","البروتوكولات","الهندسة العكسية","تحليل مصدر التغذية","مقارنة البوردات","مرجع المسارات"])
 if mode=="BAT_ID":
     st.caption("نموذج مقسم جهد مثالي؛ لا يمثل جميع دوائر PMIC")
     v=st.number_input("جهد التغذية V",min_value=0.001,value=1.8)
@@ -144,7 +144,7 @@ elif mode=="البروتوكولات":
         st.write("Read:",hex(i2c_address(addr,True)))
         st.caption("بعض العناوين محجوزة؛ الحساب لا يثبت وجود جهاز على الناقل.")
     st.warning("هذه أدوات حسابية وليست ملتقط إشارات أو محلل بروتوكول فعلي.")
-else:
+elif mode=="الهندسة العكسية":
     from core.reverse import fit_divider
     st.header("مختبر الهندسة العكسية")
     st.caption("استنتاج مقاومة رفع مجهولة بافتراض نموذج مقسم جهد. استخدم قياسات مستقلة وآمنة؛ البيانات الافتراضية محاكاة.")
@@ -158,3 +158,45 @@ else:
             st.info("اختبر النموذج بقياسات جديدة لم تستخدم في الاستنتاج. التطابق لا يثبت التصميم الداخلي.")
         except (ValueError,TypeError,KeyError) as e:
             st.error(str(e))
+
+elif mode=="تحليل مصدر التغذية":
+    from core.advanced import fit_source
+    st.header("استنتاج نموذج مصدر التغذية")
+    st.caption("نموذج ثيفينن الخطي ضمن نطاق القياسات فقط. القيم الافتراضية محاكاة.")
+    rows=st.data_editor([{"I_A":0.0,"V":4.0},{"I_A":1.0,"V":3.9},{"I_A":2.0,"V":3.8}],num_rows="dynamic")
+    try:
+        voc,rs,rmse=fit_source([(float(x["I_A"]),float(x["V"])) for x in rows])
+        st.metric("Voc V",f"{voc:.4f}")
+        st.metric("Rs Ω",f"{rs:.4f}")
+        st.metric("RMSE V",f"{rmse:.6f}")
+        if rs<0: st.warning("المقاومة المستنتجة سالبة؛ تحقق من النموذج والقياسات.")
+        st.scatter_chart(rows,x="I_A",y="V")
+    except (ValueError,TypeError,KeyError) as e:
+        st.error(str(e))
+elif mode=="مقارنة البوردات":
+    import csv,io
+    from core.advanced import compare_boards
+    st.header("مقارنة البورد السليم بالعاطل")
+    st.caption("استخدم نفس الموديل وحالة التشغيل ونقطة القياس. الجهد بالفولت.")
+    template="rail,phase,reference,measured,tolerance\nVIO18,boot,1.8,0,0.1\n"
+    st.download_button("تنزيل قالب CSV",template,"comparison.csv","text/csv")
+    upload=st.file_uploader("استيراد CSV",type=["csv"])
+    try:
+        base=list(csv.DictReader(io.StringIO(upload.getvalue().decode("utf-8-sig")))) if upload else list(csv.DictReader(io.StringIO(template)))
+        base=[dict(rail=x["rail"],phase=x["phase"],reference=float(x["reference"]),measured=float(x["measured"]),tolerance=float(x["tolerance"])) for x in base]
+        rows=st.data_editor(base,num_rows="dynamic")
+        result=compare_boards([(x["rail"],x["phase"],float(x["reference"]),float(x["measured"]),float(x["tolerance"])) for x in rows])
+        st.dataframe(result)
+        buf=io.StringIO()
+        writer=csv.DictWriter(buf,fieldnames=["rail","phase","reference","measured","delta","status"])
+        writer.writeheader()
+        writer.writerows(result)
+        st.download_button("تنزيل التقرير",buf.getvalue(),"report.csv","text/csv")
+    except (ValueError,TypeError,KeyError) as e:
+        st.error(str(e))
+else:
+    from core.reference import SIGNALS
+    st.header("مرجع المسارات")
+    query=st.text_input("بحث").casefold()
+    st.dataframe([dict(signal=s,function=f,phase=p,notes=n) for s,f,p,n in SIGNALS if query in (s+f+p+n).casefold()])
+    st.caption("مرجع عام؛ المواصفات الدقيقة تؤخذ من مخطط الجهاز.")
